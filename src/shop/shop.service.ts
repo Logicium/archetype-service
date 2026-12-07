@@ -8,6 +8,7 @@ import { Owner } from '../entities/owner.entity'
 import { EmailService } from '../common/email.service'
 import { PaymentsService } from '../payments/payments.service'
 import { resolveShopConfig } from './shop-config'
+import { parseImportWorkbook } from './product-import'
 
 /** Returns the `scheme://host` of a trusted origin, or undefined if invalid. */
 function sanitizeOrigin(raw?: string): string | undefined {
@@ -364,6 +365,85 @@ export class ShopService {
     if (input.sortOrder != null) product.sortOrder = input.sortOrder
     await this.em.flush()
     return this.publicProduct(product)
+  }
+
+  // ----- Admin: spreadsheet import -----
+
+  /** Decodes the upload and hands back its sheets as rows for mapping. */
+  async parseImport(siteId: string, owner: Owner, filename: string, base64: string) {
+    await this.assertOwned(siteId, owner)
+    let buffer: Buffer
+    try {
+      buffer = Buffer.from(base64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+    } catch {
+      throw new BadRequestException('Could not read the file')
+    }
+    if (!buffer.length) throw new BadRequestException('The file is empty')
+    if (buffer.length > 15 * 1024 * 1024) throw new BadRequestException('Spreadsheets up to 15 MB only')
+    let sheets
+    try {
+      sheets = parseImportWorkbook(buffer, filename)
+    } catch (e) {
+      this.logger.warn(`Product import parse failed for ${filename}: ${(e as Error).message}`)
+      throw new BadRequestException('That file could not be read as a spreadsheet. Export it as .xlsx or .csv and try again.')
+    }
+    if (!sheets.length) throw new BadRequestException('No rows found in that file')
+    return { sheets }
+  }
+
+  /**
+   * Bulk create/update by SKU. Everything the dashboard previewed lands in
+   * one flush; a product that exists is only touched when the owner asked
+   * for updates, and its photo is kept unless the sheet supplies one.
+   */
+  async importProducts(siteId: string, owner: Owner, inputs: ProductInput[], updateExisting: boolean) {
+    const site = await this.assertOwned(siteId, owner)
+    const currency = resolveShopConfig(site.shopConfig).currency
+    const existing = await this.products.find({ site })
+    const bySku = new Map(existing.map(p => [p.sku.toLowerCase(), p]))
+    let created = 0, updated = 0, skipped = 0
+    let sortOrder = existing.length
+    const seen = new Set<string>()
+    for (const input of inputs) {
+      const sku = input.sku?.trim()
+      const name = input.name?.trim()
+      if (!sku || !name || !Number.isFinite(input.priceCents) || input.priceCents < 0) { skipped++; continue }
+      const key = sku.toLowerCase()
+      if (seen.has(key)) { skipped++; continue }
+      seen.add(key)
+      const current = bySku.get(key)
+      if (current) {
+        if (!updateExisting) { skipped++; continue }
+        current.name = name
+        current.priceCents = input.priceCents
+        if (input.description !== undefined) current.description = input.description || undefined
+        if (input.category !== undefined) current.category = input.category?.trim() || undefined
+        if (input.inventory !== undefined) current.inventory = input.inventory
+        if (input.imageUrl) current.imageUrl = input.imageUrl
+        if (input.active !== undefined) current.active = input.active
+        updated++
+        continue
+      }
+      const product = this.em.create(Product, {
+        site,
+        sku,
+        name,
+        description: input.description || undefined,
+        priceCents: input.priceCents,
+        currency: input.currency ?? currency,
+        imageUrl: input.imageUrl || undefined,
+        category: input.category?.trim() || undefined,
+        inventory: input.inventory ?? -1,
+        active: input.active ?? true,
+        sortOrder: input.sortOrder ?? sortOrder++,
+      })
+      this.em.persist(product)
+      bySku.set(key, product)
+      created++
+    }
+    await this.em.flush()
+    this.logger.log(`Product import for ${site.slug}: ${created} created, ${updated} updated, ${skipped} skipped`)
+    return { created, updated, skipped, total: inputs.length }
   }
 
   async deleteProduct(siteId: string, owner: Owner, productId: string) {

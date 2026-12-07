@@ -114,6 +114,19 @@ class UpdateShopConfigBody {
   @IsOptional() @IsObject() config?: ShopConfig | null
 }
 
+class ImportParseBody {
+  @IsString() @MaxLength(260) filename!: string
+  /** The spreadsheet itself, base64 (the JSON body limit is 25 MB). */
+  @IsString() base64!: string
+}
+
+class ImportProductsBody {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ProductBody)
+  products!: ProductBody[]
+  /** Overwrite products whose SKU already exists (default: skip them). */
+  @IsOptional() @IsBoolean() updateExisting?: boolean
+}
+
 class UpdateOrderStatusBody {
   @IsIn(['pending', 'paid', 'fulfilled', 'cancelled']) status!: 'pending' | 'paid' | 'fulfilled' | 'cancelled'
 }
@@ -159,6 +172,18 @@ export class AdminShopController {
   @Delete('products/:productId')
   deleteProduct(@Param('siteId') siteId: string, @Param('productId') productId: string, @Req() req: AuthRequest) {
     return this.shop.deleteProduct(siteId, req.owner, productId)
+  }
+
+  /** Step 1 of a spreadsheet import: the file as rows, nothing written yet. */
+  @Post('products/import/parse')
+  parseImport(@Param('siteId') siteId: string, @Body() body: ImportParseBody, @Req() req: AuthRequest) {
+    return this.shop.parseImport(siteId, req.owner, body.filename, body.base64)
+  }
+
+  /** Step 2: the mapped products, created or updated by SKU in one go. */
+  @Post('products/import')
+  importProducts(@Param('siteId') siteId: string, @Body() body: ImportProductsBody, @Req() req: AuthRequest) {
+    return this.shop.importProducts(siteId, req.owner, body.products, body.updateExisting === true)
   }
 
   @Get('shop-orders')
