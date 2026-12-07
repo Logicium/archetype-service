@@ -128,6 +128,15 @@ export interface PosConfig {
   titlePrefix?: string
 }
 
+/** Facts about the stored POS token. They share the posConfig column so a new one never needs a schema change. */
+export interface PosLink {
+  /** 'merchant': the token was made in the merchant's own Clover dashboard, not issued to our app through
+   *  OAuth. It has no refresh token and always belongs to production Clover. */
+  tokenSource?: 'merchant'
+  /** ISO time the vendor last rejected the token. Cleared by the next order that goes through. */
+  rejectedAt?: string
+}
+
 @Entity()
 export class Site {
   [OptionalProps]?: 'createdAt' | 'updatedAt' | 'plan' | 'status' | 'addOns' | 'autoUpdate' | 'orderQueueEnabled'
@@ -272,7 +281,7 @@ export class Site {
 
   /** Per-site POS behaviour (auto-send, printing). Defaults in `pos/pos-config.ts`. */
   @Property({ type: 'json', nullable: true })
-  posConfig?: PosConfig
+  posConfig?: PosConfig & PosLink
 
   /* ── Live order queue (Ordering add-on) ──
      New orders are texted to the phones in OrderQueueMember. The code is what

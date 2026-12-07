@@ -1,7 +1,19 @@
 import { Logger } from '@nestjs/common'
 import type { MealOrder } from '../entities/meal-order.entity'
 import type { PosConfig, Site } from '../entities/site.entity'
+import { resolveOrderingConfig } from '../ordering/ordering-config'
 import { PosAuthError, type PosAdapter, type PosTokens } from './pos-provider'
+
+export const CLOVER_PRODUCTION_API = 'https://api.clover.com'
+
+/**
+ * A token the merchant made in their own Clover dashboard belongs to
+ * production Clover, whichever stack CLOVER_API_BASE points our OAuth app at.
+ */
+export function cloverApiBase(site?: Pick<Site, 'posConfig'>): string {
+  if (site?.posConfig?.tokenSource === 'merchant') return CLOVER_PRODUCTION_API
+  return (process.env.CLOVER_API_BASE || CLOVER_PRODUCTION_API).replace(/\/$/, '')
+}
 
 /**
  * Clover adapter.
@@ -26,7 +38,7 @@ export class CloverAdapter implements PosAdapter {
   private readonly logger = new Logger('CloverAdapter')
 
   private get apiBase(): string {
-    return (process.env.CLOVER_API_BASE || 'https://api.clover.com').replace(/\/$/, '')
+    return cloverApiBase()
   }
 
   private get oauthBase(): string {
@@ -158,8 +170,9 @@ export class CloverAdapter implements PosAdapter {
     config: Required<PosConfig>
     print: boolean
   }): Promise<{ posOrderId: string; printed: boolean; printError?: string }> {
-    const { accessToken, merchantId, order, config, print } = args
-    const base = `${this.apiBase}/v3/merchants/${encodeURIComponent(merchantId)}`
+    const { accessToken, merchantId, order, site, config, print } = args
+    const apiBase = cloverApiBase(site)
+    const base = `${apiBase}/v3/merchants/${encodeURIComponent(merchantId)}`
     const headers = {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
@@ -173,7 +186,7 @@ export class CloverAdapter implements PosAdapter {
         // Clover answers 401 both for a dead token AND for a live token whose
         // app lacks the permission for this endpoint. The body distinguishes
         // them, so never swallow it.
-        const where = url.replace(this.apiBase, '')
+        const where = url.replace(apiBase, '')
         throw new PosAuthError(
           `Clover rejected ${init.method} ${where} (${res.status}): ${text.slice(0, 300) || '(empty body)'}. ` +
           'Either the connection needs re-authorising, or the Clover app is missing the ' +
@@ -182,17 +195,21 @@ export class CloverAdapter implements PosAdapter {
         )
       }
       if (!res.ok) {
-        const where = url.replace(this.apiBase, '')
+        const where = url.replace(apiBase, '')
         throw new Error(`Clover ${init.method} ${where} failed (${res.status}): ${text.slice(0, 300)}`)
       }
       return text ? (JSON.parse(text) as Record<string, unknown>) : {}
     }
 
     // 1. Order shell. `title` is what heads the printed ticket.
+    //    The time is the kitchen's own clock, and Intl's narrow no-break space
+    //    before AM/PM is swapped out because ticket printers have no glyph for it.
+    const timeZone = resolveOrderingConfig(site.orderingConfig).timezone
     const pickup = order.pickupAt
-      ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(order.pickupAt)
+      ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone }).format(order.pickupAt).replace(/\u202f/g, ' ')
       : ''
-    const title = [config.titlePrefix, order.fulfillment === 'delivery' ? 'DELIVERY' : '', order.name, pickup && `- ${pickup}`].filter(Boolean).join(' ')
+    const paid = order.paymentStatus === 'paid' ? '- PAID ONLINE' : ''
+    const title = [config.titlePrefix, order.fulfillment === 'delivery' ? 'DELIVERY' : '', order.name, pickup && `- ${pickup}`, paid].filter(Boolean).join(' ')
     const created = await call(`${base}/orders`, {
       method: 'POST',
       body: JSON.stringify({
@@ -279,6 +296,7 @@ export class CloverAdapter implements PosAdapter {
       ? `Deliver to: ${[a.line1, a.line2, `${a.city} ${a.postalCode}`].filter(Boolean).join(', ')}`
       : ''
     return [
+      order.paymentStatus === 'paid' ? 'PAID ONLINE, do not charge' : '',
       `Online order ${order.id.slice(0, 8)}`,
       deliverTo,
       order.phone ? `Phone: ${order.phone}` : '',

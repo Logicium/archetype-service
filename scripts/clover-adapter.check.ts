@@ -157,6 +157,54 @@ async function main() {
   }
   check('401 from Clover raises PosAuthError (owner must reconnect)', authErrName === 'PosAuthError', authErrName)
 
+  // 7. The ticket says when the customer already paid, in the kitchen's own time.
+  calls.length = 0
+  const denver = { orderingConfig: { timezone: 'America/Denver' } }
+  await clover.pushOrder({ accessToken: 'AT-1', merchantId: 'MERCH1', order: { ...order, paymentStatus: 'paid' } as any, site: denver as any, config: cfg, print: false })
+  const paidCall = calls.find(c => c.method === 'POST' && (c.url ?? '').endsWith('/orders'))
+  const paidTitle = String(paidCall?.body?.title ?? '')
+  check('a paid order says so on the ticket title and note',
+    paidTitle.endsWith('- PAID ONLINE') && String(paidCall?.body?.note ?? '').startsWith('PAID ONLINE'), paidTitle)
+  check('pickup time prints in the kitchen time zone, in characters a ticket printer has',
+    paidTitle.includes('- 11:30 AM') && !paidTitle.includes(' '), paidTitle)
+  check('an unpaid order carries no paid marker', !title.includes('PAID'), title)
+
+  // 8. A token made in the merchant's own dashboard always calls production Clover.
+  const seen: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    seen.push(String(input))
+    return new Response('{"id":"X1"}', { status: 200 })
+  }) as typeof fetch
+  const merchantSite = { slug: 'pizza', posProvider: 'clover', posAccessToken: 'MT-1', posMerchantId: 'MERCH1', posConfig: { tokenSource: 'merchant' } } as any
+  try {
+    await clover.pushOrder({ accessToken: 'MT-1', merchantId: 'MERCH1', order: order as any, site: merchantSite, config: cfg, print: true })
+  } finally {
+    globalThis.fetch = origFetch
+  }
+  check('a merchant token ignores CLOVER_API_BASE and calls production',
+    seen.length === 5 && seen.every(u => u.startsWith('https://api.clover.com/v3/merchants/MERCH1')), seen[0])
+
+  // 9. A rejected token is flagged on the site until an order goes through again.
+  const { PosService } = await import('../src/pos/pos.service')
+  const em = { persistAndFlush: async () => undefined }
+  const pos = new PosService({} as never, {} as never, em as never)
+  const mealOrder = { ...order } as any
+  globalThis.fetch = (async () => new Response('unauthorized', { status: 401 })) as typeof fetch
+  const refused = await pos.pushOrder(mealOrder, merchantSite)
+  check('a rejected token is recorded and the dashboard asks for a new one',
+    !refused.ok && !!merchantSite.posConfig.rejectedAt && pos.status(merchantSite).needsReconnect === true)
+  await pos.saveConfig(merchantSite, { autoPrint: false })
+  check('saving dashboard settings keeps the token facts',
+    merchantSite.posConfig.tokenSource === 'merchant' && !!merchantSite.posConfig.rejectedAt && merchantSite.posConfig.autoPrint === false)
+  globalThis.fetch = (async () => new Response('{"id":"X2"}', { status: 200 })) as typeof fetch
+  const accepted = await pos.pushOrder(mealOrder, merchantSite, { force: true })
+  check('the flag clears once an order goes through',
+    accepted.ok && !merchantSite.posConfig.rejectedAt && pos.status(merchantSite).needsReconnect === false)
+  await pos.disconnect(merchantSite)
+  check('disconnecting forgets the token facts but keeps the settings',
+    !merchantSite.posAccessToken && merchantSite.posConfig.tokenSource === undefined && merchantSite.posConfig.autoPrint === false)
+  globalThis.fetch = origFetch
+
   server.close()
   let pass = 0
   for (const r of results) {

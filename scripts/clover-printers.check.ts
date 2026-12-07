@@ -12,6 +12,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver } from '@mikro-orm/postgresql'
 import config from '../src/mikro-orm.config'
 import { Site } from '../src/entities/site.entity'
+import { cloverApiBase } from '../src/pos/clover.adapter'
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
@@ -32,7 +33,7 @@ async function main() {
     process.exit(1)
   }
 
-  const base = (process.env.CLOVER_API_BASE || 'https://api.clover.com').replace(/\/$/, '')
+  const base = cloverApiBase(site)
   const mId = encodeURIComponent(site.posMerchantId)
   const headers = { Authorization: `Bearer ${site.posAccessToken}`, Accept: 'application/json' }
 

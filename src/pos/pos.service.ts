@@ -5,7 +5,7 @@ import { MealOrder } from '../entities/meal-order.entity'
 import { PosConfig, PosProvider, Site } from '../entities/site.entity'
 import { Owner } from '../entities/owner.entity'
 import { CloverAdapter } from './clover.adapter'
-import { resolvePosConfig } from './pos-config'
+import { posBehaviour, posLink, resolvePosConfig } from './pos-config'
 import { PosAuthError, type PosAdapter, type PosTokens } from './pos-provider'
 
 /** Refresh this far ahead of expiry so a push never races the clock. */
@@ -51,8 +51,9 @@ export class PosService {
       merchantName: site.posMerchantName ?? null,
       connectedAt: site.posConnectedAt ?? null,
       accessTokenExpiresAt: site.posAccessTokenExpiresAt ?? null,
-      /** True when the owner must reconnect — refresh token itself has died. */
-      needsReconnect: refreshDead,
+      /** True when the stored token no longer works: the refresh token has died, or the vendor rejected it. */
+      needsReconnect: refreshDead || !!site.posConfig?.rejectedAt,
+      tokenSource: site.posConfig?.tokenSource ?? 'oauth',
       config: cfg,
       providers: this.listProviders(),
     }
@@ -71,6 +72,7 @@ export class PosService {
   async completeConnection(site: Site, provider: PosProvider, tokens: PosTokens): Promise<void> {
     this.applyTokens(site, provider, tokens)
     site.posConnectedAt = new Date()
+    site.posConfig = posBehaviour(site.posConfig)
     const adapter = this.adapterFor(provider)
     if (adapter.fetchMerchantName && site.posMerchantId) {
       site.posMerchantName = await adapter.fetchMerchantName({
@@ -91,11 +93,12 @@ export class PosService {
     site.posAccessTokenExpiresAt = undefined
     site.posRefreshTokenExpiresAt = undefined
     site.posConnectedAt = undefined
+    site.posConfig = posBehaviour(site.posConfig)
     await this.em.persistAndFlush(site)
   }
 
   async saveConfig(site: Site, config: PosConfig | null): Promise<Required<PosConfig>> {
-    site.posConfig = config ?? undefined
+    site.posConfig = { ...posBehaviour(config), ...posLink(site.posConfig) }
     await this.em.persistAndFlush(site)
     return resolvePosConfig(site.posConfig)
   }
@@ -156,7 +159,8 @@ export class PosService {
       order.posSyncError = printError
         ? `Order reached ${site.posProvider}, but the kitchen ticket did not print: ${printError}`.slice(0, 1000)
         : undefined
-      await this.em.persistAndFlush(order)
+      if (site.posConfig?.rejectedAt) site.posConfig = { ...site.posConfig, rejectedAt: undefined }
+      await this.em.persistAndFlush([order, site])
       this.logger.log(
         `Order ${order.id.slice(0, 8)} -> ${site.posProvider} order ${posOrderId}` +
         (cfg.autoPrint ? (printed ? ' (ticket printed)' : ' (TICKET DID NOT PRINT)') : ' (printing off)'),
@@ -165,7 +169,9 @@ export class PosService {
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       order.posSyncError = message.slice(0, 1000)
-      await this.em.persistAndFlush(order).catch(() => { /* keep the original error */ })
+      // A rejected token fails every order until someone renews it, so the dashboard says so up front.
+      if (e instanceof PosAuthError) site.posConfig = { ...site.posConfig, rejectedAt: new Date().toISOString() }
+      await this.em.persistAndFlush([order, site]).catch(() => { /* keep the original error */ })
       this.logger.error(`POS push failed for order ${order.id}: ${message}`)
       return { ok: false, error: message }
     }
