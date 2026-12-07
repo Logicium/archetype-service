@@ -73,6 +73,23 @@ async function bootstrap() {
     ALTER TABLE "${schema}"."meal_order" ADD COLUMN IF NOT EXISTS "fulfillment" varchar(16) NOT NULL DEFAULT 'pickup';
     ALTER TABLE "${schema}"."meal_order" ADD COLUMN IF NOT EXISTS "delivery_address" jsonb NULL;
     ALTER TABLE "${schema}"."meal_order" ADD COLUMN IF NOT EXISTS "delivery_fee_cents" int NOT NULL DEFAULT 0;
+    ALTER TABLE "${schema}"."site" ADD COLUMN IF NOT EXISTS "order_queue_enabled" boolean NOT NULL DEFAULT false;
+    ALTER TABLE "${schema}"."site" ADD COLUMN IF NOT EXISTS "order_queue_code" varchar(16) NULL;
+    CREATE TABLE IF NOT EXISTS "${schema}"."order_queue_member" (
+      "id" uuid NOT NULL PRIMARY KEY,
+      "site_id" uuid NOT NULL,
+      "phone" varchar(20) NOT NULL,
+      "status" varchar(16) NOT NULL DEFAULT 'invited',
+      "source" varchar(16) NOT NULL,
+      "joined_at" timestamptz NULL,
+      "left_at" timestamptz NULL,
+      "last_order_text_at" timestamptz NULL,
+      "last_error" text NULL,
+      "created_at" timestamptz NOT NULL DEFAULT NOW(),
+      "updated_at" timestamptz NOT NULL DEFAULT NOW(),
+      CONSTRAINT "order_queue_member_site_phone_uq" UNIQUE ("site_id", "phone")
+    );
+    CREATE INDEX IF NOT EXISTS "order_queue_member_phone_idx" ON "${schema}"."order_queue_member" ("phone");
     CREATE TABLE IF NOT EXISTS "${schema}"."page_hit" (
       "id" uuid NOT NULL PRIMARY KEY,
       "site_id" uuid NOT NULL,

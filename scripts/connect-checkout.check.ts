@@ -80,12 +80,15 @@ function makeWorld(opts: { chargesEnabled: boolean; collectPayment?: boolean; st
       const o = params.owner as typeof owner
       if (!stripeConfigured || !o.stripeAccountId || !o.stripeChargesEnabled) return null
       sessionCounter += 1
-      return { sessionId: `cs_test_${sessionCounter}`, url: `https://checkout.stripe.com/c/pay/cs_test_${sessionCounter}` }
+      return { provider: 'stripe', stripeSessionId: `cs_test_${sessionCounter}`, url: `https://checkout.stripe.com/c/pay/cs_test_${sessionCounter}` }
     },
+    checkPaid: async (_owner: unknown, ref: { stripeSessionId?: string }) =>
+      ({ paid: stripeConfigured && !!ref.stripeSessionId, provider: 'stripe', paymentRef: `pi_${ref.stripeSessionId}` }),
   }
 
   const svc = new OrderingService(
     items as never, orders as never, sites as never, em as never, email as never, pos as never, payments as never,
+    { broadcastOrder: async () => undefined } as never,
   )
   return { svc, calls, store, owner, site }
 }

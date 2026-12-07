@@ -130,7 +130,7 @@ export interface PosConfig {
 
 @Entity()
 export class Site {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'plan' | 'status' | 'addOns' | 'autoUpdate'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'plan' | 'status' | 'addOns' | 'autoUpdate' | 'orderQueueEnabled'
 
   @PrimaryKey({ type: 'uuid' })
   id: string = randomUUID()
@@ -273,6 +273,18 @@ export class Site {
   /** Per-site POS behaviour (auto-send, printing). Defaults in `pos/pos-config.ts`. */
   @Property({ type: 'json', nullable: true })
   posConfig?: PosConfig
+
+  /* ── Live order queue (Ordering add-on) ──
+     New orders are texted to the phones in OrderQueueMember. The code is what
+     staff text to the shared platform number to name this kitchen; it is the
+     only thing between a stranger and customer order details, so it is never
+     sent to the public site. */
+
+  @Property({ default: false })
+  orderQueueEnabled: boolean = false
+
+  @Property({ nullable: true, length: 16 })
+  orderQueueCode?: string
 
   /** Enabled premium add-ons (e.g. 'appointments', 'eshop', 'lodging', 'ordering', 'ticketing').
    *  Driven by the order's `addOns` at provisioning time; mutable by admin. */

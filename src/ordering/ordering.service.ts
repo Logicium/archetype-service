@@ -8,6 +8,7 @@ import { Owner } from '../entities/owner.entity'
 import { EmailService } from '../common/email.service'
 import { PosService } from '../pos/pos.service'
 import { PaymentsService } from '../payments/payments.service'
+import { OrderQueueService } from './order-queue.service'
 import { CHECKOUT_HOLD_MINUTES, generateOrderingSlots, resolveOrderingConfig, snapToSlot } from './ordering-config'
 
 /** Returns the `scheme://host` of a trusted origin, or undefined if invalid. */
@@ -64,6 +65,7 @@ export class OrderingService {
     private readonly email: EmailService,
     private readonly pos: PosService,
     private readonly payments: PaymentsService,
+    private readonly queue: OrderQueueService,
   ) {}
 
   /**
@@ -219,13 +221,16 @@ export class OrderingService {
   }
 
   /**
-   * Emails both parties and prints the kitchen ticket. Runs once per order:
-   * immediately for pay-at-pickup, or when Stripe confirms payment.
+   * Texts the live order queue, emails both parties and prints the kitchen
+   * ticket. Runs once per order: immediately for pay-at-pickup, or when
+   * Stripe confirms payment. The queue text goes first because it is the
+   * kitchen's real-time signal while a POS ticket is not available.
    * pushOrder never throws and records its own failure on the order, so a
    * POS outage cannot fail the customer's checkout — the dashboard shows the
    * error and offers a resend.
    */
   private async fulfilPlacedOrder(order: MealOrder, site: Site, config: Required<OrderingConfig>) {
+    await this.queue.broadcastOrder(order, site, config)
     await this.sendOrderEmails(order, site, config).catch(e =>
       this.logger.error(`Meal order email failed: ${(e as Error).message}`),
     )
